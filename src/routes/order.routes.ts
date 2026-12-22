@@ -73,7 +73,8 @@ router.post("/", requireAuth, async (req, res, next) => {
     if (products.length !== quantities.size) {
       res.status(400).json({
         success: false,
-        message: "Some products are no longer available. Please refresh your cart.",
+        message:
+          "Some products are no longer available. Please refresh your cart.",
       });
       return;
     }
@@ -93,7 +94,8 @@ router.post("/", requireAuth, async (req, res, next) => {
       }
 
       const price =
-        Math.round(product.price * (1 - product.discount / 100) * 100) / 100;
+        Math.round(product.price * (1 - product.discount / 100) * 100) /
+        100;
 
       subtotal += price * quantity;
 
@@ -153,14 +155,20 @@ router.post("/", requireAuth, async (req, res, next) => {
       for (const item of reserved) {
         await Product.updateOne(
           { _id: item.id },
-          { $inc: { stock: item.quantity, salesCount: -item.quantity } },
+          {
+            $inc: {
+              stock: item.quantity,
+              salesCount: -item.quantity,
+            },
+          },
         );
       }
 
       if (error instanceof Error && error.message === "STOCK_CHANGED") {
         res.status(409).json({
           success: false,
-          message: "Stock changed while placing your order. Please refresh your cart.",
+          message:
+            "Stock changed while placing your order. Please refresh your cart.",
         });
         return;
       }
@@ -322,6 +330,113 @@ router.patch(
     }
   },
 );
+
+// Customer: cancel own pending order and restore reserved stock
+router.patch("/:orderId/cancel", requireAuth, async (req, res, next) => {
+  try {
+    const session = res.locals.authSession as {
+      user: { id: string };
+    };
+
+    const { orderId } = req.params;
+
+    if (!mongoose.isValidObjectId(orderId)) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid order ID.",
+      });
+      return;
+    }
+
+    // Atomically allow only the owner to cancel a pending order.
+    const order = await Order.findOneAndUpdate(
+      {
+        _id: orderId,
+        customerId: session.user.id,
+        status: "pending",
+        paymentStatus: "unpaid",
+      },
+      { $set: { status: "cancelled" } },
+      { new: true },
+    );
+
+    if (!order) {
+      const existingOrder = await Order.findOne({
+        _id: orderId,
+        customerId: session.user.id,
+      }).select("status paymentStatus");
+
+      if (!existingOrder) {
+        res.status(404).json({
+          success: false,
+          message: "Order not found.",
+        });
+        return;
+      }
+
+      res.status(409).json({
+        success: false,
+        message:
+          existingOrder.status !== "pending"
+            ? "Only pending orders can be cancelled."
+            : "This order cannot be cancelled because its payment is not unpaid.",
+      });
+      return;
+    }
+
+    const restored: { id: string; quantity: number }[] = [];
+
+    try {
+      for (const item of order.items) {
+        const productId = String(item.product);
+        const quantity = item.quantity;
+
+        const result = await Product.updateOne(
+          { _id: productId },
+          {
+            $inc: {
+              stock: quantity,
+              salesCount: -quantity,
+            },
+          },
+        );
+
+        // A deleted product has no remaining stock record to restore.
+        if (result.modifiedCount === 1) {
+          restored.push({ id: productId, quantity });
+        }
+      }
+    } catch (error) {
+      // Compensate if stock restoration fails partway through.
+      for (const item of restored) {
+        await Product.updateOne(
+          { _id: item.id },
+          {
+            $inc: {
+              stock: -item.quantity,
+              salesCount: item.quantity,
+            },
+          },
+        );
+      }
+
+      await Order.updateOne(
+        { _id: order._id, status: "cancelled" },
+        { $set: { status: "pending" } },
+      );
+
+      throw error;
+    }
+
+    res.json({
+      success: true,
+      message: "Your order has been cancelled successfully.",
+      data: order,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
 
 // Customer: view own orders
 router.get("/my-orders", requireAuth, async (req, res, next) => {
