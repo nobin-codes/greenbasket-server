@@ -3,8 +3,11 @@ import { Router } from "express";
 import { z } from "zod";
 import { fromNodeHeaders } from "better-auth/node";
 import { auth } from "../config/auth.js";
+import { mongoDb } from "../config/database.js";
 import { requireAuth, requireRole } from "../middleware/auth.middleware.js";
 import ManagerApplication from "../models/manager-application.model.js";
+import Order from "../models/order.model.js";
+import Product from "../models/product.model.js";
 import Store from "../models/store.model.js";
 
 const router = Router();
@@ -20,6 +23,100 @@ function createSlug(value: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
 }
+
+// GET /api/admin/overview
+router.get(
+  "/overview",
+  requireAuth,
+  requireRole("admin"),
+  async (_req, res, next) => {
+    try {
+      const users = mongoDb.collection("user");
+
+      const [
+        totalCustomers,
+        totalManagers,
+        totalAdmins,
+        totalUsers,
+        totalStores,
+        totalProducts,
+        activeProducts,
+        totalOrders,
+        pendingOrders,
+        confirmedOrders,
+        processingOrders,
+        shippedOrders,
+        deliveredOrders,
+        cancelledOrders,
+        paidOrders,
+        pendingApplications,
+        revenueResult,
+      ] = await Promise.all([
+        users.countDocuments({ accountType: "customer" }),
+        users.countDocuments({ accountType: "manager" }),
+        users.countDocuments({ role: "admin" }),
+        users.countDocuments({}),
+        Store.countDocuments({}),
+        Product.countDocuments({}),
+        Product.countDocuments({ isActive: true }),
+        Order.countDocuments({}),
+        Order.countDocuments({ status: "pending" }),
+        Order.countDocuments({ status: "confirmed" }),
+        Order.countDocuments({ status: "processing" }),
+        Order.countDocuments({ status: "shipped" }),
+        Order.countDocuments({ status: "delivered" }),
+        Order.countDocuments({ status: "cancelled" }),
+        Order.countDocuments({ paymentStatus: "paid" }),
+        ManagerApplication.countDocuments({ status: "pending" }),
+        Order.aggregate([
+          { $match: { paymentStatus: "paid" } },
+          {
+            $group: {
+              _id: null,
+              total: { $sum: "$total" },
+            },
+          },
+        ]),
+      ]);
+
+      res.status(200).json({
+        success: true,
+        data: {
+          users: {
+            total: totalUsers,
+            customers: totalCustomers,
+            managers: totalManagers,
+            admins: totalAdmins,
+          },
+          stores: {
+            total: totalStores,
+          },
+          products: {
+            total: totalProducts,
+            active: activeProducts,
+            inactive: totalProducts - activeProducts,
+          },
+          orders: {
+            total: totalOrders,
+            pending: pendingOrders,
+            confirmed: confirmedOrders,
+            processing: processingOrders,
+            shipped: shippedOrders,
+            delivered: deliveredOrders,
+            cancelled: cancelledOrders,
+            paid: paidOrders,
+          },
+          applications: {
+            pending: pendingApplications,
+          },
+          revenue: revenueResult[0]?.total ?? 0,
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
 
 // GET /api/admin/manager-applications
 router.get(
