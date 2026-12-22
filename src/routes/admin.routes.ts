@@ -118,7 +118,7 @@ router.patch(
         slug,
         description: application.description,
         managerId: application.applicantId,
-        contactEmail: "",
+        contactEmail: application.contactEmail,
         contactPhone: application.contactPhone,
         address: application.address,
       });

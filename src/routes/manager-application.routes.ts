@@ -1,4 +1,3 @@
-
 import { Router } from "express";
 import { z } from "zod";
 import ManagerApplication from "../models/manager-application.model.js";
@@ -14,11 +13,12 @@ const applicationSchema = z.object({
 });
 
 // POST /api/manager-applications
-router.post("/", requireAuth, async (_req, res, next) => {
+router.post("/", requireAuth, async (req, res, next) => {
   try {
     const session = res.locals.authSession as {
       user: {
         id: string;
+        email: string;
         accountType?: string;
         managerApplicationStatus?: string;
       };
@@ -42,7 +42,15 @@ router.post("/", requireAuth, async (_req, res, next) => {
       return;
     }
 
-    const parsed = applicationSchema.safeParse(_req.body);
+    if (!user.email) {
+      res.status(400).json({
+        success: false,
+        message: "Your account email could not be verified.",
+      });
+      return;
+    }
+
+    const parsed = applicationSchema.safeParse(req.body);
 
     if (!parsed.success) {
       res.status(400).json({
@@ -68,6 +76,7 @@ router.post("/", requireAuth, async (_req, res, next) => {
 
     const application = await ManagerApplication.create({
       applicantId: user.id,
+      contactEmail: user.email,
       ...parsed.data,
     });
 

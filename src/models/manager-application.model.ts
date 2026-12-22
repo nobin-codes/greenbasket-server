@@ -1,4 +1,3 @@
-
 import mongoose, { Schema, type InferSchemaType } from "mongoose";
 
 const managerApplicationSchema = new Schema(
@@ -8,6 +7,12 @@ const managerApplicationSchema = new Schema(
       required: true,
       unique: true,
       index: true,
+    },
+    contactEmail: {
+      type: String,
+      required: true,
+      lowercase: true,
+      trim: true,
     },
     businessName: {
       type: String,
