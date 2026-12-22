@@ -1,11 +1,13 @@
+
 import { Router } from "express";
 import mongoose from "mongoose";
 import Order from "../models/order.model.js";
 import Product from "../models/product.model.js";
-import { requireAuth } from "../middleware/auth.middleware.js";
+import { requireAuth, requireRole } from "../middleware/auth.middleware.js";
 
 const router = Router();
 
+// Place a customer order
 router.post("/", requireAuth, async (req, res, next) => {
   try {
     const session = res.locals.authSession as {
@@ -22,12 +24,11 @@ router.post("/", requireAuth, async (req, res, next) => {
       notes,
     } = req.body;
 
-    if (
-      !Array.isArray(items) ||
-      items.length === 0 ||
-      items.length > 50
-    ) {
-      res.status(400).json({ success: false, message: "Your cart is empty or invalid." });
+    if (!Array.isArray(items) || items.length === 0 || items.length > 50) {
+      res.status(400).json({
+        success: false,
+        message: "Your cart is empty or invalid.",
+      });
       return;
     }
 
@@ -37,7 +38,10 @@ router.post("/", requireAuth, async (req, res, next) => {
       !address?.trim() ||
       !city?.trim()
     ) {
-      res.status(400).json({ success: false, message: "Please complete all required delivery details." });
+      res.status(400).json({
+        success: false,
+        message: "Please complete all required delivery details.",
+      });
       return;
     }
 
@@ -50,7 +54,10 @@ router.post("/", requireAuth, async (req, res, next) => {
         item.quantity < 1 ||
         item.quantity > 100
       ) {
-        res.status(400).json({ success: false, message: "One or more cart items are invalid." });
+        res.status(400).json({
+          success: false,
+          message: "One or more cart items are invalid.",
+        });
         return;
       }
 
@@ -64,7 +71,10 @@ router.post("/", requireAuth, async (req, res, next) => {
     });
 
     if (products.length !== quantities.size) {
-      res.status(400).json({ success: false, message: "Some products are no longer available. Please refresh your cart." });
+      res.status(400).json({
+        success: false,
+        message: "Some products are no longer available. Please refresh your cart.",
+      });
       return;
     }
 
@@ -73,6 +83,7 @@ router.post("/", requireAuth, async (req, res, next) => {
 
     for (const product of products) {
       const quantity = quantities.get(String(product._id))!;
+
       if (product.stock < quantity) {
         res.status(400).json({
           success: false,
@@ -81,7 +92,9 @@ router.post("/", requireAuth, async (req, res, next) => {
         return;
       }
 
-      const price = Math.round(product.price * (1 - product.discount / 100) * 100) / 100;
+      const price =
+        Math.round(product.price * (1 - product.discount / 100) * 100) / 100;
+
       subtotal += price * quantity;
 
       orderItems.push({
@@ -95,7 +108,6 @@ router.post("/", requireAuth, async (req, res, next) => {
       });
     }
 
-    // Reserve stock before creating the order.
     const reserved: { id: string; quantity: number }[] = [];
 
     try {
@@ -138,7 +150,6 @@ router.post("/", requireAuth, async (req, res, next) => {
         data: order,
       });
     } catch (error) {
-      // Restore any stock reserved if order creation fails.
       for (const item of reserved) {
         await Product.updateOne(
           { _id: item.id },
@@ -161,15 +172,173 @@ router.post("/", requireAuth, async (req, res, next) => {
   }
 });
 
+// Admin: list, search and filter all orders
+router.get(
+  "/admin/all",
+  requireAuth,
+  requireRole("admin"),
+  async (req, res, next) => {
+    try {
+      const allowedStatuses = [
+        "pending",
+        "confirmed",
+        "processing",
+        "shipped",
+        "delivered",
+        "cancelled",
+      ];
+
+      const status =
+        typeof req.query.status === "string" ? req.query.status : "";
+
+      if (status && !allowedStatuses.includes(status)) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid order status filter.",
+        });
+        return;
+      }
+
+      const search =
+        typeof req.query.search === "string"
+          ? req.query.search.trim().slice(0, 100)
+          : "";
+
+      const page = Math.max(1, Number(req.query.page) || 1);
+      const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+
+      const filter: Record<string, unknown> = {};
+
+      if (status) filter.status = status;
+
+      if (search) {
+        const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const regex = new RegExp(escapedSearch, "i");
+
+        filter.$or = [
+          { customerName: regex },
+          { customerEmail: regex },
+          { phone: regex },
+          { city: regex },
+          ...(mongoose.isValidObjectId(search)
+            ? [{ _id: new mongoose.Types.ObjectId(search) }]
+            : []),
+        ];
+      }
+
+      const [orders, total] = await Promise.all([
+        Order.find(filter)
+          .sort({ createdAt: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .lean(),
+        Order.countDocuments(filter),
+      ]);
+
+      res.json({
+        success: true,
+        data: orders,
+        pagination: {
+          total,
+          page,
+          limit,
+          totalPages: Math.ceil(total / limit),
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+// Admin: update order and payment status
+router.patch(
+  "/admin/:orderId",
+  requireAuth,
+  requireRole("admin"),
+  async (req, res, next) => {
+    try {
+      const { orderId } = req.params;
+      const { status, paymentStatus } = req.body;
+
+      if (!mongoose.isValidObjectId(orderId)) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid order ID.",
+        });
+        return;
+      }
+
+      const allowedStatuses = [
+        "pending",
+        "confirmed",
+        "processing",
+        "shipped",
+        "delivered",
+        "cancelled",
+      ];
+
+      const allowedPaymentStatuses = ["unpaid", "paid", "failed"];
+
+      if (
+        (status === undefined && paymentStatus === undefined) ||
+        (status !== undefined && !allowedStatuses.includes(status)) ||
+        (paymentStatus !== undefined &&
+          !allowedPaymentStatuses.includes(paymentStatus))
+      ) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid order or payment status.",
+        });
+        return;
+      }
+
+      const updates: Record<string, string> = {};
+
+      if (status !== undefined) updates.status = status;
+      if (paymentStatus !== undefined) updates.paymentStatus = paymentStatus;
+
+      const order = await Order.findByIdAndUpdate(
+        orderId,
+        { $set: updates },
+        { new: true, runValidators: true },
+      );
+
+      if (!order) {
+        res.status(404).json({
+          success: false,
+          message: "Order not found.",
+        });
+        return;
+      }
+
+      res.json({
+        success: true,
+        message: "Order updated successfully.",
+        data: order,
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+// Customer: view own orders
 router.get("/my-orders", requireAuth, async (req, res, next) => {
   try {
-    const session = res.locals.authSession as { user: { id: string } };
+    const session = res.locals.authSession as {
+      user: { id: string };
+    };
 
     const orders = await Order.find({ customerId: session.user.id })
       .sort({ createdAt: -1 })
       .lean();
 
-    res.json({ success: true, results: orders.length, data: orders });
+    res.json({
+      success: true,
+      results: orders.length,
+      data: orders,
+    });
   } catch (error) {
     next(error);
   }
