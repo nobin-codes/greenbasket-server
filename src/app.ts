@@ -2,10 +2,15 @@
 import express from "express";
 import cors from "cors";
 import mongoose from "mongoose";
-
+import { toNodeHandler } from "better-auth/node";
+import { auth } from "./config/auth.js";
 import categoryRoutes from "./routes/category.routes.js";
 import productRoutes from "./routes/product.routes.js";
 import errorMiddleware from "./middleware/error.middleware.js";
+import userRoutes from "./routes/user.routes.js";
+import managerApplicationRoutes from "./routes/manager-application.routes.js";
+import adminRoutes from "./routes/admin.routes.js";
+
 
 const app = express();
 
@@ -15,6 +20,9 @@ app.use(
     credentials: true,
   }),
 );
+
+// Better Auth must run before express.json().
+app.all("/api/auth/*splat", toNodeHandler(auth));
 
 app.use(express.json({ limit: "1mb" }));
 
@@ -31,6 +39,10 @@ app.get("/api/health", (_req, res) => {
 
 app.use("/api/categories", categoryRoutes);
 app.use("/api/products", productRoutes);
+app.use("/api/users", userRoutes);
+app.use("/api/manager-applications", managerApplicationRoutes);
+app.use("/api/admin", adminRoutes);
+
 
 app.use((_req, res) => {
   res.status(404).json({
