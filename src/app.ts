@@ -11,6 +11,8 @@ import userRoutes from "./routes/user.routes.js";
 import managerApplicationRoutes from "./routes/manager-application.routes.js";
 import adminRoutes from "./routes/admin.routes.js";
 import orderRoutes from "./routes/order.routes.js";
+import aiRoutes from "./routes/ai.routes.js";
+
 
 const app = express();
 
@@ -43,6 +45,8 @@ app.use("/api/users", userRoutes);
 app.use("/api/manager-applications", managerApplicationRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/orders", orderRoutes);
+app.use("/api/ai", aiRoutes);
+
 
 app.use((_req, res) => {
   res.status(404).json({
