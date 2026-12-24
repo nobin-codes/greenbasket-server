@@ -53,6 +53,10 @@ const orderSchema = new Schema(
       type: String,
       default: "",
     },
+    cancellationReason: {
+      type: String,
+      default: "",
+    },
 
     status: {
       type: String,

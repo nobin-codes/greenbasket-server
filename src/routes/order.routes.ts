@@ -12,6 +12,7 @@ const SERVER_URL = (
 ).replace(/\/$/, "");
 
 type PaymentMethod = "cod" | "sslcommerz";
+type OrderReasonType = "cancellation" | "payment";
 
 class PaymentGatewayError extends Error {
   constructor(message: string) {
@@ -44,6 +45,7 @@ function getSslCommerzConfig() {
 async function cancelUnpaidOrderAndRestoreStock(
   orderId: string,
   reason: string,
+  reasonType: OrderReasonType = "cancellation",
   customerId?: string,
 ) {
   const filter: Record<string, unknown> = {
@@ -56,12 +58,17 @@ async function cancelUnpaidOrderAndRestoreStock(
     filter.customerId = customerId;
   }
 
+  const reasonField =
+    reasonType === "payment"
+      ? "paymentFailureReason"
+      : "cancellationReason";
+
   const order = await Order.findOneAndUpdate(
     filter,
     {
       $set: {
         status: "cancelled",
-        paymentFailureReason: reason,
+        [reasonField]: reason,
       },
     },
     { new: true },
@@ -447,6 +454,7 @@ router.post(
         await cancelUnpaidOrderAndRestoreStock(
           String(order._id),
           reason,
+          "payment",
         );
 
         throw paymentError;
@@ -730,6 +738,7 @@ router.patch(
       const order = await cancelUnpaidOrderAndRestoreStock(
         orderId,
         "Order cancelled by customer.",
+        "cancellation",
         session.user.id,
       );
 

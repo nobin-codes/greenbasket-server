@@ -315,30 +315,50 @@ router.get(
           .skip(skip)
           .limit(limit)
           .select(
-            "_id customerId customerName customerEmail total paymentMethod paymentStatus transactionId paymentCompletedAt paymentFailureReason status createdAt",
+            "_id customerId customerName customerEmail total paymentMethod paymentStatus transactionId paymentCompletedAt paymentFailureReason cancellationReason status createdAt",
           )
           .lean(),
 
         Order.countDocuments(filter),
       ]);
 
-      const transactions = orders.map((order) => ({
-        orderId: order._id.toString(),
-        transactionId: order.transactionId || null,
-        customer: {
-          id: order.customerId,
-          name: order.customerName,
-          email: order.customerEmail,
-        },
-        amount: order.total,
-        currency: "BDT",
-        paymentMethod: order.paymentMethod,
-        paymentStatus: order.paymentStatus,
-        paymentFailureReason: order.paymentFailureReason || "",
-        orderStatus: order.status,
-        createdAt: order.createdAt,
-        paymentCompletedAt: order.paymentCompletedAt || null,
-      }));
+      const transactions = orders.map((order) => {
+        const storedPaymentFailureReason = order.paymentFailureReason || "";
+
+        // Older records stored cancellation messages in paymentFailureReason.
+        const isLegacyCancellation =
+          !order.cancellationReason &&
+          /^Order cancelled by (customer|admin)\./i.test(
+            storedPaymentFailureReason,
+          );
+
+        const cancellationReason =
+          order.cancellationReason ||
+          (isLegacyCancellation ? storedPaymentFailureReason : "");
+
+        const paymentFailureReason = isLegacyCancellation
+          ? ""
+          : storedPaymentFailureReason;
+
+        return {
+          orderId: order._id.toString(),
+          transactionId: order.transactionId || null,
+          customer: {
+            id: order.customerId,
+            name: order.customerName,
+            email: order.customerEmail,
+          },
+          amount: order.total,
+          currency: "BDT",
+          paymentMethod: order.paymentMethod,
+          paymentStatus: order.paymentStatus,
+          paymentFailureReason,
+          cancellationReason,
+          orderStatus: order.status,
+          createdAt: order.createdAt,
+          paymentCompletedAt: order.paymentCompletedAt || null,
+        };
+      });
 
       res.status(200).json({
         success: true,
