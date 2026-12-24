@@ -21,12 +21,24 @@ const managerStatusSchema = z.object({
   reason: z.string().trim().max(500).optional(),
 });
 
+const transactionQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(10),
+  status: z.enum(["unpaid", "paid", "failed"]).optional(),
+  paymentMethod: z.enum(["cod", "sslcommerz"]).optional(),
+  search: z.string().trim().max(100).optional(),
+});
+
 function createSlug(value: string): string {
   return value
     .toLowerCase()
     .trim()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 // GET /api/admin/overview
@@ -242,6 +254,103 @@ router.patch(
         message: parsed.data.active
           ? "Manager account activated successfully."
           : "Manager account deactivated successfully.",
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+// GET /api/admin/transactions
+router.get(
+  "/transactions",
+  requireAuth,
+  requireRole("admin"),
+  async (req, res, next) => {
+    try {
+      const parsed = transactionQuerySchema.safeParse(req.query);
+
+      if (!parsed.success) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid transaction filters.",
+          errors: parsed.error.flatten().fieldErrors,
+        });
+        return;
+      }
+
+      const { page, limit, status, paymentMethod, search } = parsed.data;
+
+      const filter: Record<string, any> = {};
+
+      if (status) {
+        filter.paymentStatus = status;
+      }
+
+      if (paymentMethod) {
+        filter.paymentMethod = paymentMethod;
+      }
+
+      if (search) {
+        const searchRegex = new RegExp(escapeRegex(search), "i");
+
+        const searchConditions: Record<string, unknown>[] = [
+          { transactionId: searchRegex },
+          { customerName: searchRegex },
+          { customerEmail: searchRegex },
+        ];
+
+        if (/^[a-f\d]{24}$/i.test(search)) {
+          searchConditions.push({ _id: search });
+        }
+
+        filter.$or = searchConditions;
+      }
+
+      const skip = (page - 1) * limit;
+
+      const [orders, total] = await Promise.all([
+        Order.find(filter)
+          .sort({ createdAt: -1 })
+          .skip(skip)
+          .limit(limit)
+          .select(
+            "_id customerId customerName customerEmail total paymentMethod paymentStatus transactionId paymentCompletedAt paymentFailureReason status createdAt",
+          )
+          .lean(),
+
+        Order.countDocuments(filter),
+      ]);
+
+      const transactions = orders.map((order) => ({
+        orderId: order._id.toString(),
+        transactionId: order.transactionId || null,
+        customer: {
+          id: order.customerId,
+          name: order.customerName,
+          email: order.customerEmail,
+        },
+        amount: order.total,
+        currency: "BDT",
+        paymentMethod: order.paymentMethod,
+        paymentStatus: order.paymentStatus,
+        paymentFailureReason: order.paymentFailureReason || "",
+        orderStatus: order.status,
+        createdAt: order.createdAt,
+        paymentCompletedAt: order.paymentCompletedAt || null,
+      }));
+
+      res.status(200).json({
+        success: true,
+        data: transactions,
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.ceil(total / limit),
+          hasNextPage: page * limit < total,
+          hasPreviousPage: page > 1,
+        },
       });
     } catch (error) {
       next(error);
