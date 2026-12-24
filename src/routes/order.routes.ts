@@ -207,288 +207,293 @@ async function startSslCommerzPayment(order: {
 }
 
 // Customer: place a new order.
-router.post("/", requireAuth, async (req, res, next) => {
-  const reserved: { id: string; quantity: number }[] = [];
-  let orderCreated = false;
+router.post(
+  "/",
+  requireAuth,
+  requireRole("customer"),
+  async (req, res, next) => {
+    const reserved: { id: string; quantity: number }[] = [];
+    let orderCreated = false;
 
-  try {
-    const session = res.locals.authSession as {
-      user: { id: string; name?: string; email: string };
-    };
+    try {
+      const session = res.locals.authSession as {
+        user: { id: string; name?: string; email: string };
+      };
 
-    const {
-      items,
-      customerName,
-      phone,
-      address,
-      city,
-      postalCode,
-      notes,
-      paymentMethod,
-    } = req.body;
+      const {
+        items,
+        customerName,
+        phone,
+        address,
+        city,
+        postalCode,
+        notes,
+        paymentMethod,
+      } = req.body;
 
-    const selectedPaymentMethod: PaymentMethod =
-      paymentMethod === undefined ? "cod" : paymentMethod;
+      const selectedPaymentMethod: PaymentMethod =
+        paymentMethod === undefined ? "cod" : paymentMethod;
 
-    if (
-      selectedPaymentMethod !== "cod" &&
-      selectedPaymentMethod !== "sslcommerz"
-    ) {
-      res.status(400).json({
-        success: false,
-        message: "Invalid payment method.",
-      });
-      return;
-    }
-
-    if (!Array.isArray(items) || items.length === 0 || items.length > 50) {
-      res.status(400).json({
-        success: false,
-        message: "Your cart is empty or invalid.",
-      });
-      return;
-    }
-
-    if (
-      typeof customerName !== "string" ||
-      !customerName.trim() ||
-      customerName.trim().length > 100 ||
-      typeof phone !== "string" ||
-      !phone.trim() ||
-      phone.trim().length > 30 ||
-      typeof address !== "string" ||
-      !address.trim() ||
-      address.trim().length > 300 ||
-      typeof city !== "string" ||
-      !city.trim() ||
-      city.trim().length > 100
-    ) {
-      res.status(400).json({
-        success: false,
-        message: "Please complete all required delivery details.",
-      });
-      return;
-    }
-
-    const quantities = new Map<string, number>();
-
-    for (const item of items) {
       if (
-        !item ||
-        !mongoose.isValidObjectId(item.productId) ||
-        !Number.isInteger(item.quantity) ||
-        item.quantity < 1 ||
-        item.quantity > 100
+        selectedPaymentMethod !== "cod" &&
+        selectedPaymentMethod !== "sslcommerz"
       ) {
         res.status(400).json({
           success: false,
-          message: "One or more cart items are invalid.",
+          message: "Invalid payment method.",
         });
         return;
       }
 
-      const id = String(item.productId);
-      const totalQuantity = (quantities.get(id) || 0) + item.quantity;
-
-      if (totalQuantity > 100) {
+      if (!Array.isArray(items) || items.length === 0 || items.length > 50) {
         res.status(400).json({
           success: false,
-          message: "Maximum quantity per product is 100.",
+          message: "Your cart is empty or invalid.",
         });
         return;
       }
 
-      quantities.set(id, totalQuantity);
-    }
-
-    const products = await Product.find({
-      _id: { $in: [...quantities.keys()] },
-      isActive: true,
-    });
-
-    if (products.length !== quantities.size) {
-      res.status(400).json({
-        success: false,
-        message:
-          "Some products are no longer available. Please refresh your cart.",
-      });
-      return;
-    }
-
-    const orderItems = [];
-    let subtotal = 0;
-
-    for (const product of products) {
-      const quantity = quantities.get(String(product._id))!;
-
-      if (product.stock < quantity) {
+      if (
+        typeof customerName !== "string" ||
+        !customerName.trim() ||
+        customerName.trim().length > 100 ||
+        typeof phone !== "string" ||
+        !phone.trim() ||
+        phone.trim().length > 30 ||
+        typeof address !== "string" ||
+        !address.trim() ||
+        address.trim().length > 300 ||
+        typeof city !== "string" ||
+        !city.trim() ||
+        city.trim().length > 100
+      ) {
         res.status(400).json({
           success: false,
-          message: `${product.name} has only ${product.stock} item(s) in stock.`,
+          message: "Please complete all required delivery details.",
         });
         return;
       }
 
-      const price =
-        Math.round(
-          product.price * (1 - product.discount / 100) * 100,
-        ) / 100;
+      const quantities = new Map<string, number>();
 
-      subtotal += price * quantity;
+      for (const item of items) {
+        if (
+          !item ||
+          !mongoose.isValidObjectId(item.productId) ||
+          !Number.isInteger(item.quantity) ||
+          item.quantity < 1 ||
+          item.quantity > 100
+        ) {
+          res.status(400).json({
+            success: false,
+            message: "One or more cart items are invalid.",
+          });
+          return;
+        }
 
-      orderItems.push({
-        product: product._id,
-        name: product.name,
-        image: product.image,
-        unit: product.unit,
-        price,
-        quantity,
-        store: product.store,
+        const id = String(item.productId);
+        const totalQuantity = (quantities.get(id) || 0) + item.quantity;
+
+        if (totalQuantity > 100) {
+          res.status(400).json({
+            success: false,
+            message: "Maximum quantity per product is 100.",
+          });
+          return;
+        }
+
+        quantities.set(id, totalQuantity);
+      }
+
+      const products = await Product.find({
+        _id: { $in: [...quantities.keys()] },
+        isActive: true,
       });
-    }
 
-    const deliveryFee = 0;
-    subtotal = Math.round(subtotal * 100) / 100;
-    const total = Math.round((subtotal + deliveryFee) * 100) / 100;
+      if (products.length !== quantities.size) {
+        res.status(400).json({
+          success: false,
+          message:
+            "Some products are no longer available. Please refresh your cart.",
+        });
+        return;
+      }
 
-    if (
-      selectedPaymentMethod === "sslcommerz" &&
-      (total < 10 || total > 500000)
-    ) {
-      res.status(400).json({
-        success: false,
-        message:
-          "Online payment requires an order between BDT 10 and BDT 500,000.",
-      });
-      return;
-    }
+      const orderItems = [];
+      let subtotal = 0;
 
-    // Reserve stock atomically.
-    for (const [id, quantity] of quantities) {
-      const result = await Product.updateOne(
-        {
-          _id: id,
-          isActive: true,
-          stock: { $gte: quantity },
-        },
-        {
-          $inc: {
-            stock: -quantity,
-            salesCount: quantity,
+      for (const product of products) {
+        const quantity = quantities.get(String(product._id))!;
+
+        if (product.stock < quantity) {
+          res.status(400).json({
+            success: false,
+            message: `${product.name} has only ${product.stock} item(s) in stock.`,
+          });
+          return;
+        }
+
+        const price =
+          Math.round(
+            product.price * (1 - product.discount / 100) * 100,
+          ) / 100;
+
+        subtotal += price * quantity;
+
+        orderItems.push({
+          product: product._id,
+          name: product.name,
+          image: product.image,
+          unit: product.unit,
+          price,
+          quantity,
+          store: product.store,
+        });
+      }
+
+      const deliveryFee = 0;
+      subtotal = Math.round(subtotal * 100) / 100;
+      const total = Math.round((subtotal + deliveryFee) * 100) / 100;
+
+      if (
+        selectedPaymentMethod === "sslcommerz" &&
+        (total < 10 || total > 500000)
+      ) {
+        res.status(400).json({
+          success: false,
+          message:
+            "Online payment requires an order between BDT 10 and BDT 500,000.",
+        });
+        return;
+      }
+
+      // Reserve stock atomically.
+      for (const [id, quantity] of quantities) {
+        const result = await Product.updateOne(
+          {
+            _id: id,
+            isActive: true,
+            stock: { $gte: quantity },
           },
-        },
-      );
+          {
+            $inc: {
+              stock: -quantity,
+              salesCount: quantity,
+            },
+          },
+        );
 
-      if (result.modifiedCount !== 1) {
-        throw new Error("STOCK_CHANGED");
+        if (result.modifiedCount !== 1) {
+          throw new Error("STOCK_CHANGED");
+        }
+
+        reserved.push({ id, quantity });
       }
 
-      reserved.push({ id, quantity });
-    }
-
-    const order = await Order.create({
-      customerId: session.user.id,
-      customerName: customerName.trim(),
-      customerEmail: session.user.email,
-      phone: phone.trim(),
-      address: address.trim(),
-      city: city.trim(),
-      postalCode:
-        typeof postalCode === "string"
-          ? postalCode.trim().slice(0, 20)
-          : "",
-      notes:
-        typeof notes === "string"
-          ? notes.trim().slice(0, 1000)
-          : "",
-      items: orderItems,
-      subtotal,
-      deliveryFee,
-      total,
-      paymentMethod: selectedPaymentMethod,
-      paymentStatus: "unpaid",
-      status: "pending",
-    });
-
-    orderCreated = true;
-
-    if (selectedPaymentMethod === "cod") {
-      res.status(201).json({
-        success: true,
-        message: "Your order has been placed successfully.",
-        data: order,
+      const order = await Order.create({
+        customerId: session.user.id,
+        customerName: customerName.trim(),
+        customerEmail: session.user.email,
+        phone: phone.trim(),
+        address: address.trim(),
+        city: city.trim(),
+        postalCode:
+          typeof postalCode === "string"
+            ? postalCode.trim().slice(0, 20)
+            : "",
+        notes:
+          typeof notes === "string"
+            ? notes.trim().slice(0, 1000)
+            : "",
+        items: orderItems,
+        subtotal,
+        deliveryFee,
+        total,
+        paymentMethod: selectedPaymentMethod,
+        paymentStatus: "unpaid",
+        status: "pending",
       });
-      return;
-    }
 
-    try {
-      const paymentUrl = await startSslCommerzPayment(order);
+      orderCreated = true;
 
-      res.status(201).json({
-        success: true,
-        message: "Your order was created. Continue to payment.",
-        data: {
-          ...order.toObject(),
-          transactionId: `GB${order._id.toString()}`,
-          paymentUrl,
-        },
-      });
-      return;
-    } catch (paymentError) {
-      const reason =
-        paymentError instanceof Error
-          ? paymentError.message
-          : "Unable to start online payment.";
+      if (selectedPaymentMethod === "cod") {
+        res.status(201).json({
+          success: true,
+          message: "Your order has been placed successfully.",
+          data: order,
+        });
+        return;
+      }
 
-      await cancelUnpaidOrderAndRestoreStock(
-        String(order._id),
-        reason,
-      );
+      try {
+        const paymentUrl = await startSslCommerzPayment(order);
 
-      throw paymentError;
-    }
-  } catch (error) {
-    if (!orderCreated) {
-      for (const item of reserved) {
-        try {
-          await Product.updateOne(
-            { _id: item.id },
-            {
-              $inc: {
-                stock: item.quantity,
-                salesCount: -item.quantity,
+        res.status(201).json({
+          success: true,
+          message: "Your order was created. Continue to payment.",
+          data: {
+            ...order.toObject(),
+            transactionId: `GB${order._id.toString()}`,
+            paymentUrl,
+          },
+        });
+        return;
+      } catch (paymentError) {
+        const reason =
+          paymentError instanceof Error
+            ? paymentError.message
+            : "Unable to start online payment.";
+
+        await cancelUnpaidOrderAndRestoreStock(
+          String(order._id),
+          reason,
+        );
+
+        throw paymentError;
+      }
+    } catch (error) {
+      if (!orderCreated) {
+        for (const item of reserved) {
+          try {
+            await Product.updateOne(
+              { _id: item.id },
+              {
+                $inc: {
+                  stock: item.quantity,
+                  salesCount: -item.quantity,
+                },
               },
-            },
-          );
-        } catch (restoreError) {
-          console.error(
-            `Could not restore stock for product ${item.id}:`,
-            restoreError,
-          );
+            );
+          } catch (restoreError) {
+            console.error(
+              `Could not restore stock for product ${item.id}:`,
+              restoreError,
+            );
+          }
         }
       }
-    }
 
-    if (error instanceof Error && error.message === "STOCK_CHANGED") {
-      res.status(409).json({
-        success: false,
-        message:
-          "Stock changed while placing your order. Please refresh your cart.",
-      });
-      return;
-    }
+      if (error instanceof Error && error.message === "STOCK_CHANGED") {
+        res.status(409).json({
+          success: false,
+          message:
+            "Stock changed while placing your order. Please refresh your cart.",
+        });
+        return;
+      }
 
-    if (error instanceof PaymentGatewayError) {
-      res.status(502).json({
-        success: false,
-        message: error.message,
-      });
-      return;
-    }
+      if (error instanceof PaymentGatewayError) {
+        res.status(502).json({
+          success: false,
+          message: error.message,
+        });
+        return;
+      }
 
-    next(error);
-  }
-});
+      next(error);
+    }
+  },
+);
 
 // Admin: list, search and filter orders.
 router.get(
@@ -705,6 +710,7 @@ router.patch(
 router.patch(
   "/:orderId/cancel",
   requireAuth,
+  requireRole("customer"),
   async (req, res, next) => {
     try {
       const session = res.locals.authSession as {
@@ -772,26 +778,31 @@ router.patch(
 );
 
 // Customer: view own orders.
-router.get("/my-orders", requireAuth, async (req, res, next) => {
-  try {
-    const session = res.locals.authSession as {
-      user: { id: string };
-    };
+router.get(
+  "/my-orders",
+  requireAuth,
+  requireRole("customer"),
+  async (req, res, next) => {
+    try {
+      const session = res.locals.authSession as {
+        user: { id: string };
+      };
 
-    const orders = await Order.find({
-      customerId: session.user.id,
-    })
-      .sort({ createdAt: -1 })
-      .lean();
+      const orders = await Order.find({
+        customerId: session.user.id,
+      })
+        .sort({ createdAt: -1 })
+        .lean();
 
-    res.json({
-      success: true,
-      results: orders.length,
-      data: orders,
-    });
-  } catch (error) {
-    next(error);
-  }
-});
+      res.json({
+        success: true,
+        results: orders.length,
+        data: orders,
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
 
 export default router;
