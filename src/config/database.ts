@@ -9,16 +9,30 @@ if (!uri) {
   throw new Error("MONGODB_URI is missing from environment variables.");
 }
 
-const mongoUri: string = uri;
+const mongoUri = uri;
 
 export const mongoClient = new MongoClient(mongoUri);
 export const mongoDb = mongoClient.db();
 
+let mongoosePromise: Promise<typeof mongoose> | null = null;
+let mongoPromise: Promise<MongoClient> | null = null;
+
 export async function connectDatabase(): Promise<void> {
-  await Promise.all([
-    mongoose.connect(mongoUri),
-    mongoClient.connect(),
-  ]);
+  const mongooseConnection =
+    mongoose.connection.readyState === 1
+      ? Promise.resolve(mongoose)
+      : (mongoosePromise ??= mongoose
+          .connect(mongoUri)
+          .finally(() => {
+            mongoosePromise = null;
+          }));
+
+  const mongoConnection =
+    (mongoPromise ??= mongoClient.connect().finally(() => {
+      mongoPromise = null;
+    }));
+
+  await Promise.all([mongooseConnection, mongoConnection]);
 
   console.log("MongoDB connected successfully.");
 }

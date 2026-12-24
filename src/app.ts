@@ -13,6 +13,8 @@ import adminRoutes from "./routes/admin.routes.js";
 import orderRoutes from "./routes/order.routes.js";
 import aiRoutes from "./routes/ai.routes.js";
 import managerRoutes from "./routes/manager.routes.js";
+import paymentRoutes from "./routes/payment.routes.js";
+import { connectDatabase } from "./config/database.js";
 
 const app = express();
 
@@ -23,19 +25,27 @@ app.use(
   }),
 );
 
+app.use(async (_req, _res, next) => {
+  try {
+    await connectDatabase();
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
+
 // Better Auth must run before express.json().
 app.all("/api/auth/*splat", toNodeHandler(auth));
 
 app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ extended: false }));
 
 app.get("/api/health", (_req, res) => {
   res.status(200).json({
     success: true,
     message: "GreenBasket API is running.",
     database:
-      mongoose.connection.readyState === 1
-        ? "connected"
-        : "disconnected",
+      mongoose.connection.readyState === 1 ? "connected" : "disconnected",
   });
 });
 
@@ -47,6 +57,7 @@ app.use("/api/admin", adminRoutes);
 app.use("/api/orders", orderRoutes);
 app.use("/api/ai", aiRoutes);
 app.use("/api/manager", managerRoutes);
+app.use("/api/payments", paymentRoutes);
 
 app.use((_req, res) => {
   res.status(404).json({

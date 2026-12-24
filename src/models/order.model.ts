@@ -1,3 +1,4 @@
+
 import mongoose, { Schema } from "mongoose";
 
 const orderItemSchema = new Schema(
@@ -23,13 +24,15 @@ const orderSchema = new Schema(
     city: { type: String, required: true },
     postalCode: { type: String, default: "" },
     notes: { type: String, default: "" },
+
     items: { type: [orderItemSchema], required: true },
     subtotal: { type: Number, required: true, min: 0 },
     deliveryFee: { type: Number, default: 0, min: 0 },
     total: { type: Number, required: true, min: 0 },
+
     paymentMethod: {
       type: String,
-      enum: ["cod"],
+      enum: ["cod", "sslcommerz"],
       default: "cod",
     },
     paymentStatus: {
@@ -37,14 +40,37 @@ const orderSchema = new Schema(
       enum: ["unpaid", "paid", "failed"],
       default: "unpaid",
     },
+    transactionId: {
+      type: String,
+      default: "",
+      index: true,
+    },
+    paymentCompletedAt: {
+      type: Date,
+      default: null,
+    },
+    paymentFailureReason: {
+      type: String,
+      default: "",
+    },
+
     status: {
       type: String,
-      enum: ["pending", "confirmed", "processing", "shipped", "delivered", "cancelled"],
+      enum: [
+        "pending",
+        "confirmed",
+        "processing",
+        "shipped",
+        "delivered",
+        "cancelled",
+      ],
       default: "pending",
     },
   },
   { timestamps: true },
 );
 
-const Order = mongoose.models.Order || mongoose.model("Order", orderSchema);
+const Order =
+  mongoose.models.Order || mongoose.model("Order", orderSchema);
+
 export default Order;
