@@ -16,6 +16,11 @@ const reviewSchema = z.object({
   adminNote: z.string().trim().max(500).optional().default(""),
 });
 
+const managerStatusSchema = z.object({
+  active: z.boolean(),
+  reason: z.string().trim().max(500).optional(),
+});
+
 function createSlug(value: string): string {
   return value
     .toLowerCase()
@@ -88,9 +93,7 @@ router.get(
             managers: totalManagers,
             admins: totalAdmins,
           },
-          stores: {
-            total: totalStores,
-          },
+          stores: { total: totalStores },
           products: {
             total: totalProducts,
             active: activeProducts,
@@ -106,11 +109,139 @@ router.get(
             cancelled: cancelledOrders,
             paid: paidOrders,
           },
-          applications: {
-            pending: pendingApplications,
-          },
+          applications: { pending: pendingApplications },
           revenue: revenueResult[0]?.total ?? 0,
         },
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+// GET /api/admin/managers
+router.get(
+  "/managers",
+  requireAuth,
+  requireRole("admin"),
+  async (_req, res, next) => {
+    try {
+      const users = await mongoDb
+        .collection("user")
+        .find({ accountType: "manager" })
+        .toArray();
+
+      const managerIds = users.map((user) => String(user.id));
+
+      const stores = await Store.find({
+        managerId: { $in: managerIds },
+      }).lean();
+
+      const storeMap = new Map(
+        stores.map((store) => [store.managerId, store]),
+      );
+
+      const managers = users.map((user) => {
+        const id = String(user.id);
+        const store = storeMap.get(id);
+
+        const banExpires = user.banExpires
+          ? new Date(user.banExpires)
+          : null;
+
+        const isCurrentlyBanned =
+          user.banned === true &&
+          (!banExpires ||
+            Number.isNaN(banExpires.getTime()) ||
+            banExpires.getTime() > Date.now());
+
+        return {
+          id,
+          name: user.name || "Unnamed manager",
+          email: user.email || "",
+          image: user.image || "",
+          isActive: !isCurrentlyBanned,
+          banReason: user.banReason || "",
+          banExpires: user.banExpires || null,
+          createdAt: user.createdAt || null,
+          store: store
+            ? {
+                id: store._id.toString(),
+                name: store.name,
+                slug: store.slug,
+                isActive: store.isActive,
+              }
+            : null,
+        };
+      });
+
+      res.status(200).json({
+        success: true,
+        data: managers,
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+// PATCH /api/admin/managers/:managerId/status
+router.patch(
+  "/managers/:managerId/status",
+  requireAuth,
+  requireRole("admin"),
+  async (req, res, next) => {
+    try {
+      const parsed = managerStatusSchema.safeParse(req.body);
+
+      if (!parsed.success) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid manager status information.",
+          errors: parsed.error.flatten().fieldErrors,
+        });
+        return;
+      }
+
+      const managerId = req.params.managerId;
+
+      const manager = await mongoDb.collection("user").findOne({
+        id: managerId,
+        accountType: "manager",
+      });
+
+      if (!manager) {
+        res.status(404).json({
+          success: false,
+          message: "Manager account not found.",
+        });
+        return;
+      }
+
+      const headers = fromNodeHeaders(req.headers);
+
+      if (parsed.data.active) {
+        await auth.api.unbanUser({
+          body: { userId: managerId },
+          headers,
+        });
+      } else {
+        await auth.api.banUser({
+          body: {
+            userId: managerId,
+            banReason:
+              parsed.data.reason ||
+              "Deactivated by marketplace administrator.",
+          },
+          headers,
+        });
+      }
+
+      res.status(200).json({
+        success: true,
+        message: parsed.data.active
+          ? "Manager account activated successfully."
+          : "Manager account deactivated successfully.",
       });
     } catch (error) {
       next(error);
@@ -206,9 +337,7 @@ router.patch(
       }
 
       const baseSlug = createSlug(application.businessName);
-      const slug = `${baseSlug}-${application._id
-        .toString()
-        .slice(-6)}`;
+      const slug = `${baseSlug}-${application._id.toString().slice(-6)}`;
 
       const store = await Store.create({
         name: application.businessName,
@@ -289,9 +418,8 @@ router.patch(
           $set: {
             status: "rejected",
             adminNote: parsed.data.adminNote,
-            reviewedBy: (
-              res.locals.authSession as { user: { id: string } }
-            ).user.id,
+            reviewedBy: (res.locals.authSession as { user: { id: string } })
+              .user.id,
             reviewedAt: new Date(),
           },
         },
@@ -306,8 +434,6 @@ router.patch(
         return;
       }
 
-      const adminHeaders = fromNodeHeaders(req.headers);
-
       await auth.api.adminUpdateUser({
         body: {
           userId: application.applicantId,
@@ -315,7 +441,7 @@ router.patch(
             managerApplicationStatus: "rejected",
           },
         },
-        headers: adminHeaders,
+        headers: fromNodeHeaders(req.headers),
       });
 
       res.status(200).json({
