@@ -4,14 +4,12 @@ import mongoose from "mongoose";
 import Order from "../models/order.model.js";
 import Product from "../models/product.model.js";
 import { requireAuth, requireRole } from "../middleware/auth.middleware.js";
+import { startStripePayment } from "./payment.routes.js";
 
 const router = Router();
 
-const SERVER_URL = (
-  process.env.SERVER_URL || "http://localhost:5000"
-).replace(/\/$/, "");
-
-type PaymentMethod = "cod" | "sslcommerz";
+type PaymentMethod = "cod" | "stripe";
+type PaymentCurrency = "BDT" | "USD";
 type OrderReasonType = "cancellation" | "payment";
 
 class PaymentGatewayError extends Error {
@@ -19,27 +17,6 @@ class PaymentGatewayError extends Error {
     super(message);
     this.name = "PaymentGatewayError";
   }
-}
-
-function getSslCommerzConfig() {
-  const storeId = process.env.SSLCOMMERZ_STORE_ID;
-  const storePassword = process.env.SSLCOMMERZ_STORE_PASSWORD;
-
-  if (!storeId || !storePassword) {
-    throw new PaymentGatewayError(
-      "SSLCommerz credentials are not configured.",
-    );
-  }
-
-  const live = process.env.SSLCOMMERZ_IS_LIVE === "true";
-
-  return {
-    storeId,
-    storePassword,
-    initiateUrl: live
-      ? "https://securepay.sslcommerz.com/gwprocess/v4/api.php"
-      : "https://sandbox.sslcommerz.com/gwprocess/v4/api.php",
-  };
 }
 
 async function cancelUnpaidOrderAndRestoreStock(
@@ -74,9 +51,7 @@ async function cancelUnpaidOrderAndRestoreStock(
     { new: true },
   );
 
-  if (!order) {
-    return null;
-  }
+  if (!order) return null;
 
   try {
     for (const item of order.items) {
@@ -104,115 +79,6 @@ async function cancelUnpaidOrderAndRestoreStock(
   return order;
 }
 
-async function startSslCommerzPayment(order: {
-  _id: mongoose.Types.ObjectId;
-  total: number;
-  customerName: string;
-  customerEmail?: string;
-  phone: string;
-  address: string;
-  city: string;
-  postalCode?: string;
-}) {
-  if (
-    !Number.isFinite(Number(order.total)) ||
-    order.total < 10 ||
-    order.total > 500000
-  ) {
-    throw new PaymentGatewayError(
-      "SSLCommerz supports payments from BDT 10 to BDT 500,000.",
-    );
-  }
-
-  const config = getSslCommerzConfig();
-  const tranId = `GB${order._id.toString()}`;
-
-  const updatedOrder = await Order.findOneAndUpdate(
-    {
-      _id: order._id,
-      paymentMethod: "sslcommerz",
-      paymentStatus: "unpaid",
-      status: "pending",
-    },
-    {
-      $set: {
-        transactionId: tranId,
-      },
-    },
-    { new: true },
-  );
-
-  if (!updatedOrder) {
-    throw new PaymentGatewayError(
-      "The order is no longer eligible for online payment.",
-    );
-  }
-
-  const data = new URLSearchParams({
-    store_id: config.storeId,
-    store_passwd: config.storePassword,
-    total_amount: Number(order.total).toFixed(2),
-    currency: "BDT",
-    tran_id: tranId,
-    product_category: "grocery",
-    product_name: "GreenBasket Grocery Order",
-    product_profile: "general",
-    shipping_method: "Courier",
-    success_url: `${SERVER_URL}/api/payments/success`,
-    fail_url: `${SERVER_URL}/api/payments/fail`,
-    cancel_url: `${SERVER_URL}/api/payments/cancel`,
-    ipn_url: `${SERVER_URL}/api/payments/ipn`,
-    cus_name: order.customerName,
-    cus_email: order.customerEmail || "customer@example.com",
-    cus_add1: order.address,
-    cus_city: order.city,
-    cus_postcode: order.postalCode || "0000",
-    cus_country: "Bangladesh",
-    cus_phone: order.phone,
-    ship_name: order.customerName,
-    ship_add1: order.address,
-    ship_city: order.city,
-    ship_postcode: order.postalCode || "0000",
-    ship_country: "Bangladesh",
-  });
-
-  try {
-    const response = await fetch(config.initiateUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: data,
-      signal: AbortSignal.timeout(20000),
-    });
-
-    const result = (await response.json()) as {
-      status?: string;
-      GatewayPageURL?: string;
-      failedreason?: string;
-    };
-
-    if (
-      !response.ok ||
-      result.status !== "SUCCESS" ||
-      !result.GatewayPageURL ||
-      !result.GatewayPageURL.startsWith("https://")
-    ) {
-      throw new Error(
-        result.failedreason || "Unable to start SSLCommerz payment.",
-      );
-    }
-
-    return result.GatewayPageURL;
-  } catch (error) {
-    throw new PaymentGatewayError(
-      error instanceof Error
-        ? error.message
-        : "Unable to connect to SSLCommerz.",
-    );
-  }
-}
-
 // Customer: place a new order.
 router.post(
   "/",
@@ -236,6 +102,7 @@ router.post(
         postalCode,
         notes,
         paymentMethod,
+        paymentCurrency,
       } = req.body;
 
       const selectedPaymentMethod: PaymentMethod =
@@ -243,7 +110,7 @@ router.post(
 
       if (
         selectedPaymentMethod !== "cod" &&
-        selectedPaymentMethod !== "sslcommerz"
+        selectedPaymentMethod !== "stripe"
       ) {
         res.status(400).json({
           success: false,
@@ -251,6 +118,21 @@ router.post(
         });
         return;
       }
+
+      if (
+        selectedPaymentMethod === "stripe" &&
+        paymentCurrency !== undefined &&
+        !["BDT", "USD"].includes(paymentCurrency)
+      ) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid payment currency.",
+        });
+        return;
+      }
+
+      const selectedCurrency: PaymentCurrency =
+        paymentCurrency === "USD" ? "USD" : "BDT";
 
       if (!Array.isArray(items) || items.length === 0 || items.length > 50) {
         res.status(400).json({
@@ -362,14 +244,10 @@ router.post(
       subtotal = Math.round(subtotal * 100) / 100;
       const total = Math.round((subtotal + deliveryFee) * 100) / 100;
 
-      if (
-        selectedPaymentMethod === "sslcommerz" &&
-        (total < 10 || total > 500000)
-      ) {
+      if (selectedPaymentMethod === "stripe" && total <= 0) {
         res.status(400).json({
           success: false,
-          message:
-            "Online payment requires an order between BDT 10 and BDT 500,000.",
+          message: "Order total must be greater than zero.",
         });
         return;
       }
@@ -417,6 +295,10 @@ router.post(
         deliveryFee,
         total,
         paymentMethod: selectedPaymentMethod,
+        paymentCurrency:
+          selectedPaymentMethod === "stripe" ? selectedCurrency : "BDT",
+        paymentAmount: 0,
+        exchangeRate: 1,
         paymentStatus: "unpaid",
         status: "pending",
       });
@@ -433,14 +315,18 @@ router.post(
       }
 
       try {
-        const paymentUrl = await startSslCommerzPayment(order);
+        const paymentUrl = await startStripePayment(
+          order,
+          selectedCurrency,
+        );
+
+        const updatedOrder = await Order.findById(order._id);
 
         res.status(201).json({
           success: true,
-          message: "Your order was created. Continue to payment.",
+          message: "Your order was created. Continue to Stripe checkout.",
           data: {
-            ...order.toObject(),
-            transactionId: `GB${order._id.toString()}`,
+            ...(updatedOrder || order).toObject(),
             paymentUrl,
           },
         });
@@ -449,7 +335,7 @@ router.post(
         const reason =
           paymentError instanceof Error
             ? paymentError.message
-            : "Unable to start online payment.";
+            : "Unable to start Stripe payment.";
 
         await cancelUnpaidOrderAndRestoreStock(
           String(order._id),
@@ -457,7 +343,7 @@ router.post(
           "payment",
         );
 
-        throw paymentError;
+        throw new PaymentGatewayError(reason);
       }
     } catch (error) {
       if (!orderCreated) {

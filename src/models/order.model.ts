@@ -32,7 +32,7 @@ const orderSchema = new Schema(
 
     paymentMethod: {
       type: String,
-      enum: ["cod", "sslcommerz"],
+      enum: ["cod", "stripe", "sslcommerz"],
       default: "cod",
     },
     paymentStatus: {
@@ -40,6 +40,40 @@ const orderSchema = new Schema(
       enum: ["unpaid", "paid", "failed"],
       default: "unpaid",
     },
+
+    // Currency selected for Stripe checkout.
+    paymentCurrency: {
+      type: String,
+      enum: ["BDT", "USD"],
+      default: "BDT",
+    },
+
+    // Amount charged through Stripe, stored separately from the BDT order total.
+    paymentAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    // USD conversion rate used when creating the Stripe session.
+    exchangeRate: {
+      type: Number,
+      default: 1,
+      min: 0,
+    },
+
+    stripeCheckoutSessionId: {
+      type: String,
+      default: "",
+      index: true,
+    },
+
+    stripePaymentIntentId: {
+      type: String,
+      default: "",
+      index: true,
+    },
+
     transactionId: {
       type: String,
       default: "",
