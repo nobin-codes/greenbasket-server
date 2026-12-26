@@ -37,12 +37,6 @@ app.use(async (_req, _res, next) => {
 // Better Auth must run before express.json().
 app.all("/api/auth/*splat", toNodeHandler(auth));
 
-// Stripe webhook must receive the original raw request body.
-app.use(
-  "/api/payments/webhook",
-  express.raw({ type: "application/json" }),
-);
-
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: false }));
 
